@@ -12,7 +12,7 @@
  * A model-callable `compress` tool (via `ctx.tool.transform`) and the TUI `/compress` command force it.
  * Config precedence: plugin `options` → env → defaults. Fail-open: any error leaves v2 untouched.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "fs"
+import { appendFileSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "fs"
 import { dirname, join } from "path"
 import { homedir, tmpdir } from "os"
 import { compact, messageChars } from "./vendor/fast-jev-compaction/src/compact.js"
@@ -27,7 +27,7 @@ import {
   type V2Message,
 } from "./mapper.js"
 import { applyPolicy, totalChars } from "./policy.js"
-import { positionBar, proseDrops } from "./prose.js"
+import { proseDrops } from "./prose.js"
 import { wrapAsker, type Strategy } from "./facts.js"
 
 const LOG = process.env.FAST_JEV_V2_LOG || join(tmpdir(), "opencode-jev-context-compactor.log")
@@ -40,8 +40,10 @@ const STATS =
     "jev-context-compactor",
     "stats.jsonl",
   )
-// the TUI `/compress` command drops this flag; the next request is pruned unconditionally
+// the TUI `/compress` command and the `compress` tool drop a per-session flag file; that session's next
+// request is pruned unconditionally. One file per session, so two pending requests can't clobber each other.
 const FORCE_FILE = join(dirname(STATS), "force")
+export const forceFile = (sid: string): string => (sid ? `${FORCE_FILE}-${sid}` : FORCE_FILE)
 
 /** join a v2 message's text parts */
 function v2Text(m: V2Message): string {
@@ -74,10 +76,6 @@ function stripCompressToken(msgs: readonly V2Message[]): V2Message[] {
     return [...msgs.slice(0, i), { ...m, content }, ...msgs.slice(i + 1)]
   }
   return [...msgs]
-}
-
-function fmtK(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}`
 }
 
 function log(fields: Record<string, unknown>): void {
@@ -178,22 +176,31 @@ function resolveStrategyOption(fromOpts: unknown, fromEnv: string | undefined): 
   return "factsFirst"
 }
 
-function listOption(name: string, opts: Options, envName: string): string[] {
+function listOption(name: string, opts: Options, envName: string, fallback: string[] = []): string[] {
   const fromOpts = opts[name]
   if (Array.isArray(fromOpts)) return fromOpts.filter((v): v is string => typeof v === "string")
   const raw = process.env[envName]
-  return raw ? raw.split(",").map((s) => s.trim()).filter(Boolean) : []
+  return raw ? raw.split(",").map((s) => s.trim()).filter(Boolean) : fallback
 }
+
+// Never touched unless overridden (`protectedTools: []` turns it off): state the model must keep
+// (todos, subagent/skill/question output) and edit/write results (what changed). v2 tool names.
+export const DEFAULT_PROTECTED_TOOLS = ["todowrite", "todoread", "subagent", "skill", "question", "edit", "write", "patch"]
+
+// `contextLimitTokens: 0` (default) = the model's own window from OpenCode, capped here so big-window
+// models (1M) still auto-compress where they did before.
+const AUTO_LIMIT_CAP = 128_000
 
 const SUMMARY_STYLES = ["minimal", "stats", "outline", "verbatim"] as const
 type SummaryStyle = (typeof SUMMARY_STYLES)[number]
 
-function resolveSummaryStyle(fromOpts: unknown, fromEnv: string | undefined): SummaryStyle {
+/** unset (default) = OpenCode writes its own summary from the pruned transcript */
+function resolveSummaryStyle(fromOpts: unknown, fromEnv: string | undefined): SummaryStyle | undefined {
   if (typeof fromOpts === "string" && (SUMMARY_STYLES as readonly string[]).includes(fromOpts)) {
     return fromOpts as SummaryStyle
   }
   if (fromEnv && (SUMMARY_STYLES as readonly string[]).includes(fromEnv)) return fromEnv as SummaryStyle
-  return "minimal"
+  return undefined
 }
 
 type Config = CompactOptions & {
@@ -205,7 +212,7 @@ type Config = CompactOptions & {
   protectedTools: string[]
   protectedFiles: string[]
   timeoutMs: number
-  summaryStyle: SummaryStyle
+  summaryStyle: SummaryStyle | undefined
   prune: boolean
   autoAtPercent: number
   contextLimitTokens: number
@@ -222,15 +229,16 @@ export function resolveConfig(opts: Options = {}): Config {
     minResultChars: pick("minResultChars", opts, "FAST_JEV_MIN_RESULT_CHARS", 4000),
     // results below this are never touched (0 = off)
     smallResultChars: pick("smallResultChars", opts, "FAST_JEV_SMALL_RESULT_CHARS", 0),
-    protectedTools: listOption("protectedTools", opts, "FAST_JEV_PROTECTED_TOOLS"),
+    protectedTools: listOption("protectedTools", opts, "FAST_JEV_PROTECTED_TOOLS", DEFAULT_PROTECTED_TOOLS),
     protectedFiles: listOption("protectedFiles", opts, "FAST_JEV_PROTECTED_FILES"),
     timeoutMs: pick("timeoutMs", opts, "FAST_JEV_TIMEOUT_MS", 30_000),
     summaryStyle: resolveSummaryStyle(opts.summaryStyle, process.env.FAST_JEV_SUMMARY_STYLE),
     // request-view pruning (default on). explicit option wins over env (options > env > defaults)
     prune: typeof opts.prune === "boolean" ? opts.prune : process.env.FAST_JEV_PRUNE !== "0",
-    // auto-compress when the request fills this share of the model's context (DCP's "at the limit")
+    // auto-compress when the request fills this share of the model's context
     autoAtPercent: pick("autoAtPercent", opts, "FAST_JEV_AUTO_AT_PERCENT", 60),
-    contextLimitTokens: pick("contextLimitTokens", opts, "FAST_JEV_CONTEXT_LIMIT", 128_000),
+    // 0 = auto (model window from OpenCode, capped at AUTO_LIMIT_CAP); a number pins it
+    contextLimitTokens: pick("contextLimitTokens", opts, "FAST_JEV_CONTEXT_LIMIT", 0),
     // 0.10 (not 0.25): the alternative when we decline is v2's *lossy* summariser, so a modest but
     // real reduction is worth taking verbatim. 0 would apply no-op "compactions" — hence a floor.
     minReductionRatio: pick("minReductionRatio", opts, "FAST_JEV_MIN_REDUCTION", 0.1),
@@ -255,7 +263,20 @@ export default {
     log({ event: "setup", hasHook, model: cfg.model, apply, strategy: cfg.strategy, minReductionRatio: cfg.minReductionRatio, preserveRecentMessages: cfg.preserveRecentMessages })
     if (!hasHook) return
 
-    // DCP parity: a model-callable `compress` tool. v2 API (official docs): `ctx.tool.transform(editor)`
+    // model context windows ("provider/model" → tokens), kept current by OpenCode via the transform callback
+    const limits = new Map<string, number>()
+    try {
+      await ctx.model?.transform?.((editor: any) => {
+        limits.clear()
+        for (const m of editor?.list?.() ?? []) {
+          if (typeof m?.limit?.context === "number") limits.set(`${m.providerID}/${m.id}`, m.limit.context)
+        }
+      })
+    } catch (e) {
+      log({ event: "model.limits.error", error: String(e) })
+    }
+
+    // A model-callable `compress` tool. v2 API (official docs): `ctx.tool.transform(editor)`
     // with `editor.add({ name, description, input: <JSON Schema object>, execute })`. `input` MUST be a
     // plain JSON Schema object — a function is silently rejected and the tool never surfaces.
     try {
@@ -281,7 +302,7 @@ export default {
                   const sid = typeof tool?.sessionID === "string" ? tool.sessionID : ""
                   try {
                     mkdirSync(dirname(FORCE_FILE), { recursive: true })
-                    appendFileSync(FORCE_FILE, JSON.stringify({ session: sid, ts: Date.now() }))
+                    writeFileSync(forceFile(sid), String(Date.now()))
                     log({ event: "tool.compress.execute", session: sid })
                   } catch (e) {
                     log({ event: "tool.compress.error", error: String(e) })
@@ -306,7 +327,7 @@ export default {
       log({ event: "tool.compress.setup.error", error: String(e) })
     }
 
-    // per-session decision cache keyed by tool_use_id (context-pruner's economy trick)
+    // per-session decision cache keyed by tool_use_id: a judged call is never asked about again
     const caches = new Map<string, CacheByUse>()
     function cacheFor(sid: string): CacheByUse {
       let c = sid ? caches.get(sid) : undefined
@@ -427,29 +448,6 @@ export default {
           })
           return
         }
-        // The summary IS the checkpoint v2 shows after compaction. Default `stats`: a small stats line
-        // plus call lines, no result bodies. `outline` keeps bounded bodies; `verbatim` is discouraged.
-        const keptCount = policy.decisions.filter((d) => d.action === "keep").length
-        const cutCount = policy.decisions.filter((d) => d.action === "drop_result").length
-        const dropCount = policy.decisions.filter((d) => d.action === "drop_call").length
-        const header =
-          `Jev Context Compactor -${Math.round(reduction * 100)}% · kept ${keptCount} · ` +
-          `cut ${cutCount} · drop ${dropCount} · ${Date.now() - t0}ms`
-        const styleOpts: SummaryOptions =
-          cfg.summaryStyle === "verbatim"
-            ? {}
-            : cfg.summaryStyle === "outline"
-              ? { header, results: "head", resultChars: cfg.truncateHeadChars ?? 300 }
-              : cfg.summaryStyle === "stats"
-                ? { header, results: "size" }
-                : { header, results: "none", calls: false, text: false } // minimal: the model forgets
-        const summary = renderSummary(policy.messages, styleOpts)
-        // never replace history with nothing (e.g. no prose and every call superseded)
-        if (!summary.trim()) {
-          log({ event: "compaction.skip", reason: "empty summary", candidates: engineResult.stats.calls })
-          record({ sessionID: sid, outcome: "skip", reason: "empty-summary" })
-          return
-        }
         const stats = {
           sessionID: sid,
           reduction: +reduction.toFixed(4),
@@ -463,19 +461,51 @@ export default {
           hardDrops: policy.stats.hardDrops,
           truncated: policy.stats.downgraded,
           pinned: prepared.pinned,
-          summaryChars: summary.length,
           ms: Date.now() - t0,
           strategy: prepared.effective,
         }
         if (!apply) {
-          log({ event: "compaction.dryrun", reduction, summaryChars: summary.length, ms: Date.now() - t0 })
+          log({ event: "compaction.dryrun", reduction, ms: Date.now() - t0 })
           record({ ...stats, outcome: "dryrun" })
+          return
+        }
+        if (!cfg.summaryStyle) {
+          // Default: OpenCode still writes its own summary, but from the pruned transcript (cheaper). The
+          // checkpoint replaces everything older than v2's recent tail, so it must be a real summary — a
+          // stats line here made the model forget the whole earlier conversation.
+          input.messages = applyDecisionsToV2(input.messages ?? [], policy.decisions, cmpCalls, cfg.truncateHeadChars ?? 300)
+          if (sid) manualCompacts.delete(sid)
+          log({ event: "compaction.applied", mode: "pruned-input", reduction, ms: Date.now() - t0 })
+          record({ ...stats, outcome: "applied", mode: "pruned-input" })
+          return
+        }
+        // Opt-in `summaryStyle`: our text IS the checkpoint (no model call). `minimal` = stats line only, so
+        // the model forgets everything older than v2's recent tail; `outline`/`verbatim` keep bodies.
+        const keptCount = policy.decisions.filter((d) => d.action === "keep").length
+        const cutCount = policy.decisions.filter((d) => d.action === "drop_result").length
+        const dropCount = policy.decisions.filter((d) => d.action === "drop_call").length
+        const header =
+          `Jev Context Compactor -${Math.round(reduction * 100)}% · kept ${keptCount} · ` +
+          `cut ${cutCount} · drop ${dropCount} · ${Date.now() - t0}ms`
+        const styleOpts: SummaryOptions =
+          cfg.summaryStyle === "verbatim"
+            ? {}
+            : cfg.summaryStyle === "outline"
+              ? { header, results: "head", resultChars: cfg.truncateHeadChars ?? 300 }
+              : cfg.summaryStyle === "stats"
+                ? { header, results: "size" }
+                : { header, results: "none", calls: false, text: false }
+        const summary = renderSummary(policy.messages, styleOpts)
+        // never replace history with nothing (e.g. no prose and every call superseded)
+        if (!summary.trim()) {
+          log({ event: "compaction.skip", reason: "empty summary", candidates: engineResult.stats.calls })
+          record({ sessionID: sid, outcome: "skip", reason: "empty-summary" })
           return
         }
         input.result = { summary }
         if (sid) manualCompacts.delete(sid)
-        log({ event: "compaction.applied", reduction, summaryChars: summary.length, ms: Date.now() - t0 })
-        record({ ...stats, outcome: "applied" })
+        log({ event: "compaction.applied", mode: cfg.summaryStyle, reduction, summaryChars: summary.length, ms: Date.now() - t0 })
+        record({ ...stats, outcome: "applied", mode: cfg.summaryStyle, summaryChars: summary.length })
       } catch (e) {
         log({ event: "compaction.error", error: String(e) })
       } finally {
@@ -483,7 +513,7 @@ export default {
       }
     })
 
-    // The workhorse: prune the OUTGOING REQUEST (DCP-style). Stored history is never touched, so the
+    // The workhorse: prune the OUTGOING REQUEST. Stored history is never touched, so the
     // model keeps seeing the conversation minus the stale parts — no checkpoint, no chat content.
     if (cfg.prune) {
       await ctx.session.hook("context", async (input: any) => {
@@ -499,25 +529,19 @@ export default {
             v2 = stripCompressToken(v2)
             input.messages = v2
           }
-          // `/compress` flag is scoped to the session that requested it — never consumed by another
+          // `/compress` flag: this session's own file, or a session-less one (applies to whoever asks next)
+          const sid = typeof input?.sessionID === "string" ? input.sessionID : ""
           let requested = false
-          try {
-            if (existsSync(FORCE_FILE)) {
-              const raw = readFileSync(FORCE_FILE, "utf8")
-              let want = ""
-              try {
-                want = String((JSON.parse(raw) as { session?: string })?.session ?? "")
-              } catch {
-                want = ""
-              }
-              const sidNow = typeof input?.sessionID === "string" ? input.sessionID : ""
-              if (!want || want === sidNow) {
-                unlinkSync(FORCE_FILE)
+          for (const f of sid ? [forceFile(sid), FORCE_FILE] : [FORCE_FILE]) {
+            try {
+              if (existsSync(f)) {
+                unlinkSync(f)
                 requested = true
+                break
               }
+            } catch {
+              /* ignore */
             }
-          } catch {
-            /* ignore */
           }
           const manual = requested || typedCompress
           let lib = toLibraryMessages(v2)
@@ -546,13 +570,28 @@ export default {
             (n, m) => n + (m.toolResults?.reduce((k, r) => k + r.text.length, 0) ?? 0),
             0,
           )
-          const tokens = Math.round(lib.reduce((n, m) => n + messageChars(m), 0) / 4)
-          const usagePct = cfg.contextLimitTokens > 0 ? (tokens / cfg.contextLimitTokens) * 100 : 0
+          // the system prompt and tool schemas ride on every request (~18k tokens measured on v2 2.4.3)
+          const sysChars = (Array.isArray(input?.system) ? input.system : []).reduce(
+            (n: number, p: any) => n + String(p?.text ?? "").length,
+            0,
+          )
+          let toolChars = 0
+          try {
+            toolChars = JSON.stringify(input?.tools ?? {}).length
+          } catch {
+            /* ignore */
+          }
+          const tokens = Math.round((lib.reduce((n, m) => n + messageChars(m), 0) + sysChars + toolChars) / 4)
+          const modelLimit = limits.get(`${input?.model?.providerID}/${input?.model?.id}`)
+          const limit =
+            cfg.contextLimitTokens > 0 ? cfg.contextLimitTokens : Math.min(modelLimit || AUTO_LIMIT_CAP, AUTO_LIMIT_CAP)
+          const usagePct = limit > 0 ? (tokens / limit) * 100 : 0
           const force = manual || usagePct >= cfg.autoAtPercent
           log({
             event: "context.enter",
             msgs: lib.length,
             tokens,
+            limit,
             usagePct: +usagePct.toFixed(1),
             resultChars,
             force,
@@ -567,7 +606,6 @@ export default {
 
           // when auto-forced at the context limit, shrink the protected window so recent bulky
           // results become eligible (otherwise a big recent result is untouchable)
-          const sid = typeof input?.sessionID === "string" ? input.sessionID : ""
           const preserve = force ? (manual ? 0 : Math.min(cfg.preserveRecentMessages ?? 10, 2)) : (cfg.preserveRecentMessages ?? 10)
           // manual compress ignores reference-pinning (factsFirst) — the user asked, so Jev decides
           const strat = manual ? "judgement" : cfg.strategy
@@ -657,30 +695,8 @@ export default {
             ms,
             strategy: prepared.effective,
           })
-
-          // VISIBLE chat stats. v2 has no silent chat surface, so this is an injected (model-visible)
-          // message — the model may briefly acknowledge it. That is the cost of visible chat stats.
-          if (manual && sid) {
-            const keptN = policy.decisions.filter((d) => d.action === "keep").length
-            const cutN = policy.decisions.filter((d) => d.action === "drop_result").length
-            const callById = new Map(calls.map((c) => [c.id, c]))
-            const spans: Array<[number, number]> = []
-            for (const d of policy.decisions) {
-              if (d.action === "keep") continue
-              const c = callById.get(d.id) as { callIndex?: number; resultIndex?: number } | undefined
-              if (c) spans.push([c.callIndex ?? 0, c.resultIndex ?? c.callIndex ?? 0])
-            }
-            const bar = positionBar(lib.length, spans)
-            const statsText = `▣ Jev Context Compactor | -${Math.round(reduction * 100)}% · -${fmtK(before - after)} removed, ${fmtK(after)} left\n→ kept ${keptN} calls, truncated ${cutN} results\n→ ${bar}  ${ms}ms · ${prepared.effective}`
-            try {
-              const sess: any = ctx.session
-              Promise.resolve(sess?.prompt?.({ sessionID: sid, text: statsText })).catch((e: unknown) =>
-                log({ event: "context.stats.error", error: String(e) }),
-              )
-            } catch (e) {
-              log({ event: "context.stats.error", error: String(e) })
-            }
-          }
+          // No chat line here: `ctx.session.prompt` posts a real user message (stored, and the model replies
+          // to it). The TUI toasts these numbers from the stats file instead.
         } catch (e) {
           log({ event: "context.error", error: String(e) })
         }

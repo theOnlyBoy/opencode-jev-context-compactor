@@ -11,9 +11,12 @@ acts. Two levers:
 - **`context` hook (default) — request pruning, non-destructive.** Prunes the **outgoing request only**:
   stale tool calls/results, plus — on a manual `/compress` — older prose messages Jev judges unnecessary.
   Stored history is never touched. Runs **only when forced**: a manual `/compress` / `compress` tool call,
-  or when the request reaches `autoAtPercent` of `contextLimitTokens`.
-- **`compaction` hook — stats checkpoint.** When Jev actually compresses during OpenCode's own
-  compaction, hand v2 a stats summary; otherwise v2's own continuation summary stands.
+  or when the request (messages + system + tool schemas, chars/4) reaches `autoAtPercent` of the model's
+  window (`ctx.model.transform` → `limit.context`, capped at 128k; `contextLimitTokens` pins it).
+- **`compaction` hook — slimmer summariser input.** Prune `input.messages` and leave `result` unset, so v2
+  writes its own summary from the smaller transcript (verified on 2.4.3: v2 summarises the hook-edited
+  messages). The checkpoint replaces everything older than v2's recent tail — never hand it a stats line by
+  default. `summaryStyle` is the opt-in for setting `input.result = { summary }` ourselves.
 
 Triggers: a model-callable **`compress` tool** (`ctx.tool.transform`) and the TUI **`/compress`** command.
 
@@ -22,14 +25,14 @@ Triggers: a model-callable **`compress` tool** (`ctx.tool.transform`) and the TU
 | file | role |
 |---|---|
 | `index.js` | root entry — what `file://<dir>` loads on v2; re-exports `dist/index.js` |
-| `src/index.ts` | adapter/setup: config, logging, stats records; the `context` hook (prune → prose → visible stats + manual compaction trigger); the `compaction` hook; registers the `compress` tool |
+| `src/index.ts` | adapter/setup: config, logging, stats records; model windows; the `context` hook (prune → prose → manual compaction trigger); the `compaction` hook; registers the `compress` tool |
 | `src/mapper.ts` | v2 `Message[]` ⇄ engine shape: `toLibraryMessages`, `applyDecisionsToV2`, `renderSummary` |
 | `src/policy.ts` | deletion policy: only deterministic evidence may delete; a model answer may only truncate |
 | `src/facts.ts` | `factsFirst` reference detection + `wrapAsker` |
-| `src/prose.ts` | `proseDrops` + `positionBar` — pure, unit-tested |
+| `src/prose.ts` | `proseDrops` — pure, unit-tested |
 | `src/tui.tsx` | sidebar list, `/compress` command, toasts (entry via package `./tui`) |
 | `src/vendor/fast-jev-compaction/` | the engine (byte-identical, MIT) |
-| `test/` | `policy · mapper · facts · cache · prose · manual · config` suites (`npm test`) |
+| `test/` | `policy · mapper · facts · cache · prose · manual · config · hooks` suites (`npm test`); `hooks` drives the real plugin through a fake v2 `ctx` |
 | `examples/` | `run.mjs`, `bench.mjs`, 6 synthetic `scenarios/` |
 
 ## Voice
@@ -86,7 +89,7 @@ The shipped `.d.ts` is **incomplete** — the runtime has more than the types. V
 ```sh
 npm install
 npm run build          # tsc → dist/ (the published artifact)
-npm test               # 7 suites: policy · mapper · facts · cache · prose · manual · config
+npm test               # 8 suites: policy · mapper · facts · cache · prose · manual · config · hooks
 npm run demo           # offline, deterministic
 npm run demo:live      # real Jev (needs TYPESAFE_API_KEY)
 node examples/bench.mjs --mock   # 6-topic bench, free
@@ -94,8 +97,8 @@ node examples/bench.mjs --mock   # 6-topic bench, free
 
 - **Reload the running plugin:** `/Volumes/Work/opencode-v1-to-v2-migration/bin/v2ctl restart`.
 - **Logs:** `$TMPDIR/opencode-jev-context-compactor.log` (server) and `…-tui.log` (TUI). Stats:
-  `~/.local/share-v2/opencode/jev-context-compactor/stats.jsonl`; the `/compress` flag lives at
-  `dirname(STATS)/force`.
+  `~/.local/share-v2/opencode/jev-context-compactor/stats.jsonl`; the `/compress` flags live at
+  `dirname(STATS)/force-<sessionID>` (one per session; a bare `force` applies to any session).
 - **Verify against a running v2:** `opencode-v2 api GET /api/plugin` and a real `/compress`.
 
 ## Publishing

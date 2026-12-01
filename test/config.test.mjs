@@ -35,4 +35,15 @@ try {
   else process.env[KEY] = saved
 }
 
+// defaults that changed in 0.1.0-beta.3
+const d = resolveConfig({})
+assert.ok(d.protectedTools.includes("subagent") && d.protectedTools.includes("edit"), "state + edit tools protected")
+ok("config: default protectedTools cover todo/subagent/skill/question/edit/write")
+assert.deepEqual(resolveConfig({ protectedTools: [] }).protectedTools, [], "explicit [] turns protection off")
+ok("config: protectedTools: [] disables the defaults")
+assert.equal(d.contextLimitTokens, 0, "0 = use the model's own window")
+ok("config: contextLimitTokens defaults to auto (0)")
+assert.equal(d.summaryStyle, undefined, "no summary style = OpenCode summarises the pruned transcript")
+ok("config: summaryStyle unset by default")
+
 console.log(`\n${passed} checks passed`)

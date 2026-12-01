@@ -6,7 +6,7 @@
  * Preview API (@opencode/plugin/tui + @opentui/core); everything is guarded.
  */
 import { createSignal } from "solid-js"
-import { appendFileSync, mkdirSync, readFileSync } from "fs"
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "fs"
 import { homedir, tmpdir } from "os"
 import { dirname, join } from "path"
 
@@ -184,7 +184,8 @@ function tuiSetup(ctx: any): () => void {
     const forceFlag = () => {
       try {
         mkdirSync(dirname(FORCE_FILE), { recursive: true })
-        appendFileSync(FORCE_FILE, JSON.stringify({ session: sid, ts: Date.now() }))
+        // one file per session (same naming as the server's `forceFile`), so requests never clobber
+        writeFileSync(`${FORCE_FILE}-${sid}`, String(Date.now()))
       } catch {
         /* ignore */
       }

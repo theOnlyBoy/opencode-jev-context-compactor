@@ -4,144 +4,139 @@
   <img alt="status: beta" src="https://img.shields.io/badge/status-beta-orange">
   <a href="https://www.npmjs.com/package/opencode-jev-context-compactor"><img alt="npm version" src="https://img.shields.io/npm/v/opencode-jev-context-compactor?color=blue&include_prereleases"></a>
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green">
-  <img alt="OpenCode v2" src="https://img.shields.io/badge/OpenCode-v2%20(2.0.21%2B)-111">
+  <img alt="OpenCode v2" src="https://img.shields.io/badge/OpenCode-v2%20(tested%202.4.3)-111">
   <img alt="scored by Jev" src="https://img.shields.io/badge/scored%20by-Jev-9b59b6">
   <img alt="node" src="https://img.shields.io/badge/node-%E2%89%A5%2022-brightgreen">
 </p>
 
-> ⚠️ **Beta (`0.1.x`).** Behaviour and configuration may change. Best-effort, **no support promise** —
-> [open an issue](https://github.com/theOnlyBoy/opencode-jev-context-compactor/issues) rather than expect an SLA.
+> ⚠️ **Beta (`0.1.x`).** Behaviour and settings may still change. Best-effort, no support promise —
+> [open an issue](https://github.com/theOnlyBoy/opencode-jev-context-compactor/issues) if something breaks.
 
-> Context compression for OpenCode **v2**, scored by [Jev](https://docs.typesafe.ai). **Jev judges, the
-> code acts**: drop stale tool calls, truncate the rest, drop unnecessary prose, keep surviving words
-> **verbatim** — no summariser.
+**Keeps your OpenCode v2 sessions lean.** Long sessions fill up with old tool output — files read an hour
+ago, test runs since fixed, searches nobody needs. This plugin asks [Jev](https://docs.typesafe.ai), a small
+and cheap judgment model, which of those still matter, then trims the rest from what goes to your model.
+Your saved conversation is never rewritten.
 
-## 🧠 Why
+## ⚡ Quick start
 
-OpenCode v2 will summarise your context and quietly lose the detail that mattered. This plugin does the opposite
-for the parts that *can* be judged: it decides which tool calls and which older prose still count, keeps
-the rest verbatim, and only ever trims the **outgoing request** — stored history is never rewritten
-behind your back.
+1. Add it to your OpenCode v2 config (`~/.config/opencode/opencode.json`):
 
-## ⚡ What it does
+   ```jsonc
+   {
+     "plugins": ["opencode-jev-context-compactor@beta"]
+   }
+   ```
 
-Two levers, both driven by Jev:
+2. Make `TYPESAFE_API_KEY` available to OpenCode (your own key from TypeSafe).
+3. Restart OpenCode. That's it — it works in the background.
 
-- **`context` hook — request pruning (default).** Prunes the **outgoing request** (non-destructive):
-  - **Tool calls/results** — Jev scores staleness; stale calls are dropped, bulky results truncated.
-  - **Prose** — on a manual `/compress`, Jev is asked per older prose message *"is this unnecessary?"*
-    (`noul` probability ≥ `0.7`) and the unnecessary ones are dropped.
-  - Pruning runs **only when forced** — a manual `/compress`/`compress` tool call, or when the context
-    reaches `autoAtPercent` of `contextLimitTokens`. Normal turns are untouched.
-- **`compaction` hook — stats checkpoint.** When Jev actually compresses something during v2's own
-  compaction, it hands v2 a stats summary instead of letting v2 summarise; otherwise v2's own
-  continuation summary stands.
+No key, or Jev unreachable? The plugin simply does nothing, and OpenCode behaves as before.
 
-Plus two ways to trigger it:
+**Upgrading:** OpenCode keeps its cached copy of a plugin, so to move to a new release, put the exact
+version in the entry (`"opencode-jev-context-compactor@0.1.0-beta.3"`) and restart.
 
-- **Model-callable `compress` tool** (`ctx.tool.transform`) — the agent can compress when it judges the
-  context is large.
-- **TUI `/compress` command** (and the palette) — you force it.
+## 🕹️ Using it
 
-## 📊 Where the stats show
+It kicks in three ways:
 
-- **Chat** — on a forced compression with a gain, a message:
-  ```
-  ▣ Jev Context Compactor | -49% · -4.1K removed, 3.2K left
-  → kept 0 calls, truncated 1 results
-  → ░░▓▓▓░░░░░░░░░░░  385ms · judgement
-  ```
-  The `▓/░` bar marks **where in the conversation** content was compressed. (v2 has no silent chat
-  surface, so this message is model-visible.)
-- **Sidebar** — a per-session list, newest first (`• -49% 4.1K→3.2K` + time), collapsible.
-- **Toasts** — `compressing…`, the result header, or `nothing to compress`.
+- **On its own** — when a request reaches 60 % of your model's context window (counting the system prompt
+  and tool definitions too; windows above 128k tokens are treated as 128k, so trimming starts early enough
+  to save money).
+- **When you ask** — type `/compress` in the TUI. It trims now, then OpenCode compacts the session as usual —
+  but its summary is written from the trimmed conversation, so it's cheaper and keeps what still matters.
+- **When the agent asks** — the model gets a `compress` tool it can call when it notices the context is
+  getting heavy.
 
-## 🔄 How it works
+Normal turns below the threshold are left completely alone.
 
-1. A request comes in; the `context` hook maps `input.messages` to the engine's shape.
-2. **Facts first** — calls whose target (path/command/id) appears in later prose are pinned in code, no
-   model call (strategies below).
-3. Jev judges the remainder; the engine decides drop-call / drop-result / keep.
-4. Decisions are applied to the **request view**; history is untouched.
-5. Any error, missing key, or sub-threshold reduction → stand down (fail-open).
+## 👀 What you'll see
 
-## 🧷 Deletion policy
+- **A toast** — `compressing…`, then something like `▣ Jev Context Compactor | -49% · -4.1K removed,
+  3.2K left`, or `nothing to compress`.
+- **A sidebar list** — one line per compression in this session (`• -49% 4.1K→3.2K` and the time).
+- **Nothing in the chat** from the plugin itself. After `/compress` you'll see OpenCode's normal compaction
+  summary.
 
-A model answer may only **truncate**; only deterministic evidence may **delete**:
+## 🛡️ What it won't do
 
-- `superseded` — an earlier call to the same target (path / command / url / id) as a later one.
-- `error-resolved` — an earlier errored call, followed by a success on the same target.
+- **Rewrite your history.** Only the request sent to the model is trimmed; the stored session stays as it
+  was (until OpenCode itself compacts it, as it always does).
+- **Delete on a guess.** Jev's answers can only *shorten* an old tool result (the first lines stay, with a
+  note to re-run the tool). Removing a call outright needs proof: the same call was repeated later, or a
+  failed call was later fixed.
+- **Touch protected tools.** Results from todos, subagents, skills, questions, edits and writes (and any
+  `protectedFiles`) are never trimmed.
+- **Forget what's still in use — automatically.** On its own it keeps the last couple of messages and
+  anything a later message refers to (a file path, a command, an id). `/compress` is deliberately bolder:
+  you asked, so Jev judges everything that isn't protected.
 
-The recent tail (`preserveRecentMessages`) and `protectedTools`/`protectedFiles` are never touched. A
-manual `/compress` shrinks the protected window to `0` and judges with `judgement` (no reference-pinning),
-so it can compress everything you asked it to.
+## 📤 What is sent to Jev
 
-## 🧭 Strategies
+When it runs, the plugin sends Jev (TypeSafe's API) the conversation text with long messages shortened, the
+names and inputs of tool calls (shortened), and your last three prompts as context. Tool **outputs** are not
+sent — only a short note about each one. On `/compress` it also sends older chat messages (up to 2,000
+characters each) to ask which ones are no longer needed.
 
-`factsFirst` (default) → `judgement` → `deterministic` → `auto`. Facts-first pins referenced calls with
-no model call; `judgement` asks Jev about every call; `deterministic` truncates the rest locally without
-a model. A manual compress uses `judgement`.
+Cost and speed: one Jev request per run (two on `/compress`), typically 0.3–0.9 s each in our logs; a call
+judged once is not asked about again in the same session.
 
-## ⚙️ Config
+## ⚙️ Settings
 
-Precedence: plugin `options` (v2 config) → env → defaults.
+Optional — the defaults are meant to be left alone. Set them as plugin options:
 
-| option | env | default | meaning |
-|---|---|---|---|
-| `model` | — | `jev-1.13.0` | Jev model |
-| `strategy` | — | `factsFirst` | `judgement` \| `factsFirst` \| `deterministic` \| `auto` |
-| `keepThreshold` | `FAST_JEV_KEEP_THRESHOLD` | `0.15` | keep probability threshold |
-| `preserveRecentMessages` | `FAST_JEV_PRESERVE_RECENT` | `10` | recent tail never touched |
-| `minResultChars` | — | `4000` | below this, no compaction (fail-open) |
-| `autoAtPercent` | — | `60` | auto-prune when context use ≥ this % |
-| `contextLimitTokens` | — | `128000` | used for the % estimate |
-| `minReductionRatio` | `FAST_JEV_MIN_REDUCTION` | `0.1` | below this, stand down |
-| `prune` | `FAST_JEV_PRUNE` | `true` | enable request pruning |
-| `summaryStyle` | — | `minimal` | `minimal` \| `stats` \| `outline` \| `verbatim` |
-| `protectedTools` / `protectedFiles` | — | — | globs never touched |
-| `timeoutMs` | — | `30000` | Jev request timeout |
-
-## 🧩 Install
-
-Install the **beta** from npm:
-
-```sh
-npm i opencode-jev-context-compactor@beta
-```
-
-Then enable it in `opencode.jsonc`:
-
-```jsonc title="opencode.jsonc"
+```jsonc
 {
-  "plugins": ["opencode-jev-context-compactor"]
+  "plugins": [
+    { "package": "opencode-jev-context-compactor@beta", "options": { "autoAtPercent": 50 } }
+  ]
 }
 ```
 
-Needs `TYPESAFE_API_KEY` in the environment (BYOK). No key → the plugin is inert (fail-open).
+| option | default | what it does |
+|---|---|---|
+| `autoAtPercent` | `60` | start trimming when a request fills this % of the context window |
+| `contextLimitTokens` | `0` (auto) | the window to measure against: `0` = your model's, capped at 128k; a number pins it |
+| `preserveRecentMessages` | `10` | recent messages left as-is when OpenCode compacts (automatic trimming keeps at most the last 2; `/compress` keeps none) |
+| `protectedTools` | todos, subagent, skill, question, edit, write, patch | tool results that are never trimmed; `[]` turns this off |
+| `protectedFiles` | — | path patterns (e.g. `"src/**"`) whose tool results are never trimmed |
+| `prune` | `true` | `false` turns trimming off entirely |
+| `strategy` | `factsFirst` | `factsFirst`: keep what later messages refer to without asking Jev, ask about the rest · `judgement`: ask Jev about everything · `deterministic`: no Jev calls, just shorten old results · `auto`: `factsFirst` when something can be pinned, else `judgement` |
+| `keepThreshold` | `0.15` | how sure Jev must be that something still matters to keep it whole |
+| `minResultChars` | `4000` | leave OpenCode's own compaction alone when the session holds less tool output than this |
+| `minReductionRatio` | `0.1` | skip compaction when trimming would save less than this share |
+| `summaryStyle` | unset | leave unset. Set it to hand OpenCode our own text as the compaction summary instead of its own: `stats`, `outline`, `verbatim`, or `minimal` (a stats line only — the model then forgets older history) |
+| `model` | `jev-1.13.0` | Jev model |
+| `timeoutMs` | `30000` | give up on a Jev request after this long |
+
+Most settings also have an environment variable (`FAST_JEV_AUTO_AT_PERCENT`, `FAST_JEV_PRESERVE_RECENT`,
+`FAST_JEV_PROTECTED_TOOLS`, …). Plugin options win over environment variables.
+
+## 🩺 Troubleshooting
+
+- **Nothing seems to happen.** Usually there's nothing worth trimming yet. Check the log:
+  `$TMPDIR/opencode-jev-context-compactor.log` — `context.skip` lines say why (`not-forced`, `no-gain`).
+- **`nothing to compress` after `/compress`.** The session has no old tool output left to trim.
+- **No log at all.** The plugin didn't load — check the entry is under `"plugins"` (v2) and restart
+  OpenCode. (Without `TYPESAFE_API_KEY` it still loads and logs `setup`; it just never trims.)
+- **Stats file:** `$XDG_DATA_HOME/opencode/jev-context-compactor/stats.jsonl` (default
+  `~/.local/share/…`), one line per run.
 
 ## 🔬 Develop
 
 ```sh
 npm install
 npm run build     # tsc → dist/
-npm test          # policy · mapper · facts · cache · prose · manual · config
+npm test          # policy · mapper · facts · cache · prose · manual · config · hooks
 npm run demo      # offline, deterministic
 ```
 
-## 🧪 Status, issues & PRs
+Bug reports and small, focused PRs are welcome — see `CONTRIBUTING.md`, keep `npm test` green.
+[Issues](https://github.com/theOnlyBoy/opencode-jev-context-compactor/issues) ·
+[Pull requests](https://github.com/theOnlyBoy/opencode-jev-context-compactor/pulls)
 
-This is a **beta**: APIs, config keys, and behaviour can change between `0.1.x` releases, and support is
-**best-effort with no SLA**. Bug reports and small PRs are welcome.
+## 🙏 Credits & licence
 
-- **Report a bug / request a feature:** [open an issue](https://github.com/theOnlyBoy/opencode-jev-context-compactor/issues/new/choose)
-- **Existing issues:** <https://github.com/theOnlyBoy/opencode-jev-context-compactor/issues>
-- **Pull requests:** <https://github.com/theOnlyBoy/opencode-jev-context-compactor/pulls> — small and focused, with `npm test` green.
-
-See `CONTRIBUTING.md` before sending code.
-
-## 🙏 Prior art & licence
-
-Built on the vendored `fast-jev-compaction` engine (MIT) by
-[tamaratran](https://github.com/tamaratran/fast-jev-compaction), via the v1 adapter. The engine is
-byte-identical; only the adapter and the v2 message mapper are new. See
-`src/vendor/fast-jev-compaction/LICENSE`. MIT — see `LICENSE`.
+The scoring engine is the vendored `fast-jev-compaction` library (MIT) by
+[tamaratran](https://github.com/tamaratran/fast-jev-compaction), kept byte-identical; the OpenCode v2
+adapter, mapper and policy are this project's. See `src/vendor/fast-jev-compaction/LICENSE` and
+`THIRD_PARTY_NOTICES.md`. MIT — see `LICENSE`.

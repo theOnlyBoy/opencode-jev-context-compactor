@@ -1,5 +1,5 @@
 /**
- * prose.ts — pure helpers for prose compression and the position bar. Dependency-free so they can be
+ * prose.ts — pure helpers for prose compression. Dependency-free so they can be
  * unit-tested without the plugin runtime.
  */
 
@@ -53,16 +53,4 @@ export async function proseDrops(
     if (typeof p === "number" && p >= threshold) drops.add(i)
   }
   return drops
-}
-
-/** a DCP-style position bar: where content was compressed (▓) vs kept (░) */
-export function positionBar(total: number, spans: ReadonlyArray<readonly [number, number]>, width = 20): string {
-  if (total <= 0 || width <= 0) return ""
-  const cells = new Array<string>(width).fill("░")
-  for (const [a, b] of spans) {
-    const s = Math.max(0, Math.min(width - 1, Math.floor((a / total) * width)))
-    const e = Math.max(s, Math.min(width - 1, Math.ceil((b / total) * width) - 1))
-    for (let i = s; i <= e; i++) cells[i] = "▓"
-  }
-  return cells.join("")
 }

@@ -1,26 +1,11 @@
 import assert from "node:assert/strict"
-import { positionBar, proseDrops } from "../dist/prose.js"
+import { proseDrops } from "../dist/prose.js"
 
 let passed = 0
 const ok = (name) => {
   passed++
   console.log(`ok: ${name}`)
 }
-
-// ---- positionBar -----------------------------------------------------------
-assert.equal(positionBar(0, [[0, 1]]), "", "empty bar when total <= 0")
-ok("positionBar: empty for zero total")
-
-const bar = positionBar(100, [[40, 60]], 10)
-assert.equal(bar.length, 10, "bar is `width` cells")
-assert.equal(bar, "░░░░▓▓░░░░", "span 40-60 maps to the middle cells")
-ok("positionBar: maps a span to the right cells")
-
-assert.equal(positionBar(100, [], 10), "░░░░░░░░░░", "all kept when no spans")
-ok("positionBar: all-kept with no spans")
-
-assert.equal(positionBar(10, [[0, 10]], 5), "▓▓▓▓▓", "a full span fills the bar")
-ok("positionBar: full span fills")
 
 // ---- proseDrops ------------------------------------------------------------
 const asks = []

@@ -1,8 +1,7 @@
 /**
  * policy.ts — the deletion policy, applied on top of the engine's decisions.
  *
- * Rule (borrowed from JLegends/opencode-jev-compaction): **a model answer may only truncate; only
- * deterministic evidence may delete.** So we:
+ * Rule: **a model answer may only truncate; only deterministic evidence may delete.** So we:
  *   - delete (drop_call) only for `superseded` / `error-resolved` calls — provable from the transcript;
  *   - downgrade any probabilistic `drop_call` to `drop_result` (keep the call, truncate the result);
  *   - optionally leave small results alone.

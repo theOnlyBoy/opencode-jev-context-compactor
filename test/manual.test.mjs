@@ -8,7 +8,7 @@ import assert from "node:assert/strict"
 import { toLibraryMessages, applyDecisionsToV2 } from "../dist/mapper.js"
 import { applyPolicy, totalChars } from "../dist/policy.js"
 import { wrapAsker } from "../dist/facts.js"
-import { proseDrops, positionBar } from "../dist/prose.js"
+import { proseDrops } from "../dist/prose.js"
 import { compact } from "../dist/vendor/fast-jev-compaction/src/compact.js"
 import { collectToolCalls } from "../dist/vendor/fast-jev-compaction/src/state.js"
 
@@ -77,16 +77,5 @@ const truncated = JSON.stringify(pruned).includes("truncated by Jev")
 assert.ok(truncated, "the applied request view shows the truncation note")
 assert.ok(JSON.stringify(v2Fixture()).includes("Z".repeat(5000)), "the original history is untouched")
 ok("manual: truncation applied to the request view only")
-
-// --- 4. position bar marks where it cut ----------------------------------------
-const callById = new Map(calls.map((c) => [c.id, c]))
-const spans = dropped
-  .map((d) => callById.get(d.id))
-  .filter(Boolean)
-  .map((c) => [c.callIndex ?? 0, c.resultIndex ?? 0])
-const bar = positionBar(lib.length, spans)
-assert.equal(bar.length, 20, "bar is fixed width")
-assert.ok(bar.includes("▓"), "bar marks a compressed position")
-ok("manual: position bar marks the compressed region")
 
 console.log(`\n${passed} checks passed`)

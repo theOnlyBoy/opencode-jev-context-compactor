@@ -1,7 +1,7 @@
 {
   "name": "opencode-jev-context-compactor",
-  "version": "0.1.0-beta.2",
-  "description": "OpenCode v2 plugin — Jev-scored context compaction: drop provably-stale tool calls, truncate the rest, keep everything else verbatim. No summariser.",
+  "version": "0.1.0-beta.3",
+  "description": "OpenCode v2 plugin — Jev-scored context compaction: drop provably-stale tool calls, truncate the rest, keep everything else verbatim; OpenCode's own compaction summarises the slimmer transcript.",
   "keywords": [
     "opencode",
     "opencode-plugin",
@@ -57,7 +57,7 @@
   "scripts": {
     "build": "tsc",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "test": "node test/policy.test.mjs && node test/mapper.test.mjs && node test/facts.test.mjs && node test/cache.test.mjs && node test/prose.test.mjs && node test/manual.test.mjs && node test/config.test.mjs",
+    "test": "node test/policy.test.mjs && node test/mapper.test.mjs && node test/facts.test.mjs && node test/cache.test.mjs && node test/prose.test.mjs && node test/manual.test.mjs && node test/config.test.mjs && node test/hooks.test.mjs",
     "demo": "node examples/run.mjs",
     "demo:live": "node examples/run.mjs --live",
     "bench": "node examples/bench.mjs",

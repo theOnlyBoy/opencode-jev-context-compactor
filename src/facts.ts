@@ -1,8 +1,8 @@
 /**
  * facts.ts — strategy: how much to trust Jev's judgement vs plain facts.
  *
- * The engine asks Jev *judgement* questions ("does this still matter?"). Measurements elsewhere
- * (JLegends/opencode-jev-compaction) found judgement questions unreliable and factual ones reliable.
+ * The engine asks Jev *judgement* questions ("does this still matter?"). Judgement answers measure far
+ * less reliable than factual ones (our bench: judgement dropped still-referenced calls; facts did not).
  * So we compute the reliable facts in code — is a call's target (path/command/id) referenced in later
  * prose? — and let the strategy decide what to do with the rest.
  *
